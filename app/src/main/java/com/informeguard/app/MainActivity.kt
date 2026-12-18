@@ -94,10 +94,11 @@ fun PantallaAnalizar(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    var textoEntrada by remember { mutableStateOf("") }
     var cifrasDetectadas by remember { mutableStateOf<List<String>>(emptyList()) }
     var ejemplosSugeridos by remember { mutableStateOf<List<EjemploInforme>>(emptyList()) }
     var plantillaUri by remember { mutableStateOf<Uri?>(null) }
-    var estado by remember { mutableStateOf("Elige una imagen o PDF para extraer texto y cifras.") }
+    var estado by remember { mutableStateOf("Elige una imagen, un PDF o pega tu texto para analizar.") }
     var procesando by remember { mutableStateOf(false) }
 
     val selectorImagen = rememberLauncherForActivityResult(
@@ -118,6 +119,7 @@ fun PantallaAnalizar(
                     .addOnSuccessListener { visionText ->
                         val texto = visionText.text
                         onTextoChange(texto)
+                        textoEntrada = texto
                         cifrasDetectadas = extraerCifras(texto)
                         ejemplosSugeridos = if (texto.isNotBlank()) db.buscarSimilares(texto, 2) else emptyList()
                         estado = if (texto.isBlank()) {
@@ -159,6 +161,7 @@ fun PantallaAnalizar(
                     }
                     val limpio = texto.trim()
                     onTextoChange(limpio)
+                    textoEntrada = limpio
                     cifrasDetectadas = extraerCifras(limpio)
                     ejemplosSugeridos = if (limpio.isNotBlank()) db.buscarSimilares(limpio, 2) else emptyList()
                     estado = if (limpio.isBlank()) {
@@ -222,7 +225,7 @@ fun PantallaAnalizar(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "InformeGuard — Fase 3",
+            text = "InformeGuard — Analizar",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
@@ -250,6 +253,50 @@ fun PantallaAnalizar(
                 modifier = Modifier.weight(1f)
             ) {
                 Text("PDF")
+            }
+        }
+
+        OutlinedTextField(
+            value = textoEntrada,
+            onValueChange = { textoEntrada = it },
+            label = { Text("O pega/escribe tu texto aquí") },
+            minLines = 4,
+            maxLines = 8,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = {
+                    val limpio = textoEntrada.trim()
+                    if (limpio.isNotBlank()) {
+                        onTextoChange(limpio)
+                        cifrasDetectadas = extraerCifras(limpio)
+                        ejemplosSugeridos = db.buscarSimilares(limpio, 2)
+                        estado = "Texto analizado: ${cifrasDetectadas.size} cifras | ${ejemplosSugeridos.size} ejemplos similares."
+                    } else {
+                        estado = "Primero escribe o pega algún texto."
+                    }
+                },
+                enabled = !procesando,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Analizar texto")
+            }
+            OutlinedButton(
+                onClick = {
+                    textoEntrada = ""
+                    onTextoChange("")
+                    cifrasDetectadas = emptyList()
+                    ejemplosSugeridos = emptyList()
+                    estado = "Campos limpios."
+                },
+                enabled = !procesando
+            ) {
+                Text("Limpiar")
             }
         }
 
@@ -289,7 +336,7 @@ fun PantallaAnalizar(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Ejemplos de estilo sugeridos (RAG FTS5)",
+                        text = "Ejemplos de estilo sugeridos (RAG)",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -333,7 +380,7 @@ fun PantallaAnalizar(
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Texto extraído ({{BLOQUE_RESUMEN}})",
+                        text = "Texto listo ({{BLOQUE_RESUMEN}})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -412,7 +459,7 @@ fun PantallaEjemplos(
                         db.guardarEjemplo(titulo, categoria.ifBlank { "General" }, contenido)
                         titulo = ""
                         contenido = ""
-                        mensaje = "Ejemplo guardado en SQLite FTS5."
+                        mensaje = "Ejemplo guardado en SQLite."
                         onActualizarLista()
                     } else {
                         mensaje = "Escribe título y contenido antes de guardar."
