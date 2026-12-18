@@ -11,8 +11,8 @@ android {
         applicationId = "com.informeguard.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
     }
 
     buildTypes {
@@ -33,6 +33,11 @@ android {
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.14"
     }
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1,DEPENDENCIES}"
+        }
+    }
 }
 
 dependencies {
@@ -43,4 +48,6 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     // ML Kit Text Recognition (100% offline)
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    // PdfBox-Android para extraer texto exacto de PDFs digitales
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 }
