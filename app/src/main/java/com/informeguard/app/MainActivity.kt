@@ -35,7 +35,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    PantallaFase2()
+                    AppInformeGuard()
                 }
             }
         }
@@ -43,12 +43,59 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun PantallaFase2() {
+fun AppInformeGuard() {
+    val context = LocalContext.current
+    val db = remember { RagDatabase(context) }
+
+    var pestanaActual by remember { mutableIntStateOf(0) }
+    var textoExtraido by remember { mutableStateOf("") }
+    var ejemplosGuardados by remember { mutableStateOf(db.listarEjemplos()) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        TabRow(selectedTabIndex = pestanaActual) {
+            Tab(
+                selected = pestanaActual == 0,
+                onClick = { pestanaActual = 0 },
+                text = { Text("Analizar") }
+            )
+            Tab(
+                selected = pestanaActual == 1,
+                onClick = {
+                    ejemplosGuardados = db.listarEjemplos()
+                    pestanaActual = 1
+                },
+                text = { Text("Ejemplos (${ejemplosGuardados.size})") }
+            )
+        }
+
+        if (pestanaActual == 0) {
+            PantallaAnalizar(
+                db = db,
+                textoExtraido = textoExtraido,
+                onTextoChange = { textoExtraido = it }
+            )
+        } else {
+            PantallaEjemplos(
+                db = db,
+                ejemplos = ejemplosGuardados,
+                textoActual = textoExtraido,
+                onActualizarLista = { ejemplosGuardados = db.listarEjemplos() }
+            )
+        }
+    }
+}
+
+@Composable
+fun PantallaAnalizar(
+    db: RagDatabase,
+    textoExtraido: String,
+    onTextoChange: (String) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var textoExtraido by remember { mutableStateOf("") }
     var cifrasDetectadas by remember { mutableStateOf<List<String>>(emptyList()) }
+    var ejemplosSugeridos by remember { mutableStateOf<List<EjemploInforme>>(emptyList()) }
     var plantillaUri by remember { mutableStateOf<Uri?>(null) }
     var estado by remember { mutableStateOf("Elige una imagen o PDF para extraer texto y cifras.") }
     var procesando by remember { mutableStateOf(false) }
@@ -59,8 +106,9 @@ fun PantallaFase2() {
         if (uri != null) {
             procesando = true
             estado = "Leyendo imagen con ML Kit (offline)..."
-            textoExtraido = ""
+            onTextoChange("")
             cifrasDetectadas = emptyList()
+            ejemplosSugeridos = emptyList()
 
             try {
                 val image = InputImage.fromFilePath(context, uri)
@@ -69,12 +117,13 @@ fun PantallaFase2() {
                 recognizer.process(image)
                     .addOnSuccessListener { visionText ->
                         val texto = visionText.text
-                        textoExtraido = texto
+                        onTextoChange(texto)
                         cifrasDetectadas = extraerCifras(texto)
+                        ejemplosSugeridos = if (texto.isNotBlank()) db.buscarSimilares(texto, 2) else emptyList()
                         estado = if (texto.isBlank()) {
                             "No se detectó texto legible en la imagen."
                         } else {
-                            "Imagen leída: ${cifrasDetectadas.size} cifras detectadas."
+                            "Imagen leída: ${cifrasDetectadas.size} cifras | ${ejemplosSugeridos.size} ejemplos similares."
                         }
                         procesando = false
                     }
@@ -95,8 +144,9 @@ fun PantallaFase2() {
         if (uri != null) {
             procesando = true
             estado = "Extrayendo texto exacto del PDF..."
-            textoExtraido = ""
+            onTextoChange("")
             cifrasDetectadas = emptyList()
+            ejemplosSugeridos = emptyList()
 
             scope.launch {
                 try {
@@ -107,12 +157,14 @@ fun PantallaFase2() {
                             }
                         } ?: ""
                     }
-                    textoExtraido = texto.trim()
-                    cifrasDetectadas = extraerCifras(textoExtraido)
-                    estado = if (textoExtraido.isBlank()) {
+                    val limpio = texto.trim()
+                    onTextoChange(limpio)
+                    cifrasDetectadas = extraerCifras(limpio)
+                    ejemplosSugeridos = if (limpio.isNotBlank()) db.buscarSimilares(limpio, 2) else emptyList()
+                    estado = if (limpio.isBlank()) {
                         "El PDF no contiene texto digital (puede ser escaneado)."
                     } else {
-                        "PDF leído: ${cifrasDetectadas.size} cifras detectadas."
+                        "PDF leído: ${cifrasDetectadas.size} cifras | ${ejemplosSugeridos.size} ejemplos similares."
                     }
                 } catch (e: Exception) {
                     estado = "Error al leer el PDF: ${e.localizedMessage}"
@@ -170,7 +222,7 @@ fun PantallaFase2() {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "InformeGuard — Fase 2",
+            text = "InformeGuard — Fase 3",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
@@ -228,6 +280,31 @@ fun PantallaFase2() {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
+        if (ejemplosSugeridos.isNotEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer
+                )
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Ejemplos de estilo sugeridos (RAG FTS5)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    ejemplosSugeridos.forEach { ej ->
+                        Text(
+                            text = "• ${ej.titulo} [${ej.categoria}]",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
         if (cifrasDetectadas.isNotEmpty()) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -265,6 +342,131 @@ fun PantallaFase2() {
                         text = textoExtraido,
                         style = MaterialTheme.typography.bodyMedium
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PantallaEjemplos(
+    db: RagDatabase,
+    ejemplos: List<EjemploInforme>,
+    textoActual: String,
+    onActualizarLista: () -> Unit
+) {
+    var titulo by remember { mutableStateOf("") }
+    var categoria by remember { mutableStateOf("Informe de obra") }
+    var contenido by remember { mutableStateOf("") }
+    var mensaje by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "Biblioteca de Ejemplos (RAG)",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
+        )
+
+        OutlinedTextField(
+            value = titulo,
+            onValueChange = { titulo = it },
+            label = { Text("Título del ejemplo") },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        OutlinedTextField(
+            value = categoria,
+            onValueChange = { categoria = it },
+            label = { Text("Categoría (ej. Obra, Oficio, Resumen)") },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        OutlinedTextField(
+            value = contenido,
+            onValueChange = { contenido = it },
+            label = { Text("Texto del informe de ejemplo") },
+            minLines = 4,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { contenido = textoActual },
+                enabled = textoActual.isNotBlank(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Usar texto extraído")
+            }
+            Button(
+                onClick = {
+                    if (titulo.isNotBlank() && contenido.isNotBlank()) {
+                        db.guardarEjemplo(titulo, categoria.ifBlank { "General" }, contenido)
+                        titulo = ""
+                        contenido = ""
+                        mensaje = "Ejemplo guardado en SQLite FTS5."
+                        onActualizarLista()
+                    } else {
+                        mensaje = "Escribe título y contenido antes de guardar."
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Guardar ejemplo")
+            }
+        }
+
+        if (mensaje.isNotBlank()) {
+            Text(
+                text = mensaje,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        HorizontalDivider()
+
+        Text(
+            text = "Guardados (${ejemplos.size})",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+
+        ejemplos.forEach { ej ->
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = ej.titulo,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = ej.categoria,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = ej.contenido.take(180) + if (ej.contenido.length > 180) "..." else "",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    TextButton(
+                        onClick = {
+                            db.eliminarEjemplo(ej.id)
+                            onActualizarLista()
+                        }
+                    ) {
+                        Text("Eliminar")
+                    }
                 }
             }
         }
