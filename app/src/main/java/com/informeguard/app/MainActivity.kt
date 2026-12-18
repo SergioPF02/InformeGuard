@@ -130,6 +130,50 @@ fun PantallaAnalizar(
         if (borradorInforme.isBlank()) emptyList() else db.buscarSimilares(borradorInforme, 2)
     }
 
+    val guardarPdfDirecto = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { outputUri: Uri? ->
+        if (outputUri != null && borradorInforme.isNotBlank()) {
+            procesando = true
+            estado = "Exportando PDF..."
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        DocumentExporter.exportarPdf(context, outputUri, borradorInforme)
+                    }
+                    estado = "PDF guardado con éxito."
+                } catch (e: Exception) {
+                    estado = "Error al exportar PDF: ${e.localizedMessage}"
+                } finally {
+                    procesando = false
+                }
+            }
+        }
+    }
+
+    val guardarDocxDirecto = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+    ) { outputUri: Uri? ->
+        if (outputUri != null && borradorInforme.isNotBlank()) {
+            procesando = true
+            estado = "Exportando Word (.docx)..."
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        DocumentExporter.exportarDocx(context, outputUri, borradorInforme)
+                    }
+                    estado = "Word (.docx) guardado con éxito."
+                } catch (e: Exception) {
+                    estado = "Error al exportar Word: ${e.localizedMessage}"
+                } finally {
+                    procesando = false
+                }
+            }
+        }
+    }
+
     fun consolidarFuentes(manual: String, imgs: String, pdf: String) {
         val unido = unificarSinDuplicados(manual, imgs, pdf)
         onBorradorChange(unido)
@@ -355,6 +399,26 @@ fun PantallaAnalizar(
                         maxLines = 18,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { guardarPdfDirecto.launch("informe.pdf") },
+                            enabled = !procesando && borradorInforme.isNotBlank(),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Exportar PDF")
+                        }
+                        Button(
+                            onClick = { guardarDocxDirecto.launch("informe.docx") },
+                            enabled = !procesando && borradorInforme.isNotBlank(),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Exportar Word")
+                        }
+                    }
                 }
             }
         }
