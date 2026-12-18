@@ -8,11 +8,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -26,7 +27,10 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,8 +54,11 @@ fun AppInformeGuard() {
     val context = LocalContext.current
     val db = remember { RagDatabase(context) }
 
-    var pestanaActual by remember { mutableIntStateOf(0) }
-    var textoExtraido by remember { mutableStateOf("") }
+    var pestanaActual by rememberSaveable { mutableIntStateOf(0) }
+    var textoManual by rememberSaveable { mutableStateOf("") }
+    var textoImagenes by rememberSaveable { mutableStateOf("") }
+    var textoPdf by rememberSaveable { mutableStateOf("") }
+    var borradorInforme by rememberSaveable { mutableStateOf("") }
     var ejemplosGuardados by remember { mutableStateOf(db.listarEjemplos()) }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -74,14 +81,20 @@ fun AppInformeGuard() {
         if (pestanaActual == 0) {
             PantallaAnalizar(
                 db = db,
-                textoExtraido = textoExtraido,
-                onTextoChange = { textoExtraido = it }
+                textoManual = textoManual,
+                onTextoManualChange = { textoManual = it },
+                textoImagenes = textoImagenes,
+                onTextoImagenesChange = { textoImagenes = it },
+                textoPdf = textoPdf,
+                onTextoPdfChange = { textoPdf = it },
+                borradorInforme = borradorInforme,
+                onBorradorChange = { borradorInforme = it }
             )
         } else {
             PantallaEjemplos(
                 db = db,
                 ejemplos = ejemplosGuardados,
-                textoActual = textoExtraido,
+                textoActual = borradorInforme,
                 onActualizarLista = { ejemplosGuardados = db.listarEjemplos() }
             )
         }
@@ -91,55 +104,65 @@ fun AppInformeGuard() {
 @Composable
 fun PantallaAnalizar(
     db: RagDatabase,
-    textoExtraido: String,
-    onTextoChange: (String) -> Unit
+    textoManual: String,
+    onTextoManualChange: (String) -> Unit,
+    textoImagenes: String,
+    onTextoImagenesChange: (String) -> Unit,
+    textoPdf: String,
+    onTextoPdfChange: (String) -> Unit,
+    borradorInforme: String,
+    onBorradorChange: (String) -> Unit
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    var textoEntrada by remember { mutableStateOf("") }
-    var cifrasDetectadas by remember { mutableStateOf<List<String>>(emptyList()) }
-    var ejemplosSugeridos by remember { mutableStateOf<List<EjemploInforme>>(emptyList()) }
-    var plantillaUri by remember { mutableStateOf<Uri?>(null) }
-    var estado by remember { mutableStateOf("Elige una imagen, un PDF o pega tu texto para analizar.") }
-    var procesando by remember { mutableStateOf(false) }
+    var estado by rememberSaveable {
+        mutableStateOf("Agrega texto, varias imágenes y/o PDF. Todo se consolida sin repetir datos.")
+    }
+    var procesando by rememberSaveable { mutableStateOf(false) }
 
-    val selectorImagen = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
+    val cifrasDetectadas = remember(borradorInforme) {
+        if (borradorInforme.isBlank()) emptyList() else extraerCifras(borradorInforme)
+    }
+
+    val ejemplosSugeridos = remember(borradorInforme) {
+        if (borradorInforme.isBlank()) emptyList() else db.buscarSimilares(borradorInforme, 2)
+    }
+
+    fun consolidarFuentes(manual: String, imgs: String, pdf: String) {
+        val unido = unificarSinDuplicados(manual, imgs, pdf)
+        onBorradorChange(unido)
+    }
+
+    val selectorMultiImagenes = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
             procesando = true
-            estado = "Leyendo imagen con ML Kit (offline)..."
-            onTextoChange("")
-            cifrasDetectadas = emptyList()
-            ejemplosSugeridos = emptyList()
-
-            try {
-                val image = InputImage.fromFilePath(context, uri)
-                val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-
-                recognizer.process(image)
-                    .addOnSuccessListener { visionText ->
-                        val texto = visionText.text
-                        onTextoChange(texto)
-                        textoEntrada = texto
-                        cifrasDetectadas = extraerCifras(texto)
-                        ejemplosSugeridos = if (texto.isNotBlank()) db.buscarSimilares(texto, 2) else emptyList()
-                        estado = if (texto.isBlank()) {
-                            "No se detectó texto legible en la imagen."
-                        } else {
-                            "Imagen leída: ${cifrasDetectadas.size} cifras | ${ejemplosSugeridos.size} ejemplos similares."
+            estado = "Leyendo ${uris.size} imagen(es) con ML Kit..."
+            scope.launch {
+                try {
+                    val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                    val textos = mutableListOf<String>()
+                    for (uri in uris) {
+                        val image = InputImage.fromFilePath(context, uri)
+                        val result = suspendCancellableCoroutine<String> { cont ->
+                            recognizer.process(image)
+                                .addOnSuccessListener { cont.resume(it.text) }
+                                .addOnFailureListener { cont.resumeWithException(it) }
                         }
-                        procesando = false
+                        if (result.isNotBlank()) textos.add(result)
                     }
-                    .addOnFailureListener { e ->
-                        estado = "Error al leer la imagen: ${e.localizedMessage}"
-                        procesando = false
-                    }
-            } catch (e: Exception) {
-                estado = "No se pudo abrir la imagen: ${e.localizedMessage}"
-                procesando = false
+                    val nuevoImgs = unificarSinDuplicados(textoImagenes, textos.joinToString("\n"))
+                    onTextoImagenesChange(nuevoImgs)
+                    consolidarFuentes(textoManual, nuevoImgs, textoPdf)
+                    estado = "Se procesaron ${uris.size} imagen(es) y se consolidó el borrador."
+                } catch (e: Exception) {
+                    estado = "Error al leer imágenes: ${e.localizedMessage}"
+                } finally {
+                    procesando = false
+                }
             }
         }
     }
@@ -149,11 +172,7 @@ fun PantallaAnalizar(
     ) { uri: Uri? ->
         if (uri != null) {
             procesando = true
-            estado = "Extrayendo texto exacto del PDF..."
-            onTextoChange("")
-            cifrasDetectadas = emptyList()
-            ejemplosSugeridos = emptyList()
-
+            estado = "Extrayendo texto del PDF..."
             scope.launch {
                 try {
                     val texto = withContext(Dispatchers.IO) {
@@ -162,58 +181,17 @@ fun PantallaAnalizar(
                                 PDFTextStripper().getText(doc)
                             }
                         } ?: ""
-                    }
-                    val limpio = texto.trim()
-                    onTextoChange(limpio)
-                    textoEntrada = limpio
-                    cifrasDetectadas = extraerCifras(limpio)
-                    ejemplosSugeridos = if (limpio.isNotBlank()) db.buscarSimilares(limpio, 2) else emptyList()
-                    estado = if (limpio.isBlank()) {
-                        "El PDF no contiene texto digital (puede ser escaneado)."
+                    }.trim()
+                    val nuevoPdf = unificarSinDuplicados(textoPdf, texto)
+                    onTextoPdfChange(nuevoPdf)
+                    consolidarFuentes(textoManual, textoImagenes, nuevoPdf)
+                    estado = if (texto.isBlank()) {
+                        "El PDF no contiene texto digital."
                     } else {
-                        "PDF leído: ${cifrasDetectadas.size} cifras | ${ejemplosSugeridos.size} ejemplos similares."
+                        "PDF agregado y consolidado en el borrador."
                     }
                 } catch (e: Exception) {
-                    estado = "Error al leer el PDF: ${e.localizedMessage}"
-                } finally {
-                    procesando = false
-                }
-            }
-        }
-    }
-
-    val selectorPlantillaDocx = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            plantillaUri = uri
-            estado = "Plantilla .docx cargada. Ya puedes exportar el informe."
-        }
-    }
-
-    val guardarDocx = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument(
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        )
-    ) { outputUri: Uri? ->
-        val template = plantillaUri
-        if (outputUri != null && template != null) {
-            procesando = true
-            estado = "Generando archivo .docx..."
-            scope.launch {
-                try {
-                    val reemplazos = buildMap {
-                        put("{{BLOQUE_RESUMEN}}", textoExtraido.ifBlank { "Sin texto extraído." })
-                        cifrasDetectadas.forEachIndexed { index, cifra ->
-                            put("{{CIFRA_${index + 1}}}", cifra)
-                        }
-                    }
-                    val total = withContext(Dispatchers.IO) {
-                        DocxEngine.generarDesdePlantilla(context, template, outputUri, reemplazos)
-                    }
-                    estado = "Word generado con éxito ($total etiquetas reemplazadas)."
-                } catch (e: Exception) {
-                    estado = "Error al generar el Word: ${e.localizedMessage}"
+                    estado = "Error al leer PDF: ${e.localizedMessage}"
                 } finally {
                     procesando = false
                 }
@@ -229,7 +207,7 @@ fun PantallaAnalizar(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "InformeGuard — Analizar",
+            text = "InformeGuard",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
@@ -245,26 +223,26 @@ fun PantallaAnalizar(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(
-                onClick = { selectorImagen.launch("image/*") },
+                onClick = { selectorMultiImagenes.launch("image/*") },
                 enabled = !procesando,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Imagen")
+                Text("Imágenes (+)")
             }
             Button(
                 onClick = { selectorPdf.launch(arrayOf("application/pdf")) },
                 enabled = !procesando,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("PDF")
+                Text("PDF (+)")
             }
         }
 
         OutlinedTextField(
-            value = textoEntrada,
-            onValueChange = { textoEntrada = it },
-            label = { Text("O pega/escribe tu texto aquí") },
-            minLines = 4,
+            value = textoManual,
+            onValueChange = { onTextoManualChange(it) },
+            label = { Text("Texto plano o notas") },
+            minLines = 3,
             maxLines = 8,
             modifier = Modifier.fillMaxWidth()
         )
@@ -275,56 +253,26 @@ fun PantallaAnalizar(
         ) {
             Button(
                 onClick = {
-                    val limpio = textoEntrada.trim()
-                    if (limpio.isNotBlank()) {
-                        onTextoChange(limpio)
-                        cifrasDetectadas = extraerCifras(limpio)
-                        ejemplosSugeridos = db.buscarSimilares(limpio, 2)
-                        estado = "Texto analizado: ${cifrasDetectadas.size} cifras | ${ejemplosSugeridos.size} ejemplos similares."
-                    } else {
-                        estado = "Primero escribe o pega algún texto."
-                    }
+                    consolidarFuentes(textoManual, textoImagenes, textoPdf)
+                    estado = "Fuentes combinadas sin repetir líneas."
                 },
                 enabled = !procesando,
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Analizar texto")
+                Text("Consolidar borrador")
             }
             OutlinedButton(
                 onClick = {
-                    textoEntrada = ""
-                    onTextoChange("")
-                    cifrasDetectadas = emptyList()
-                    ejemplosSugeridos = emptyList()
-                    estado = "Campos limpios."
+                    onTextoManualChange("")
+                    onTextoImagenesChange("")
+                    onTextoPdfChange("")
+                    onBorradorChange("")
+                    estado = "Todo limpio."
                 },
                 enabled = !procesando
             ) {
                 Text("Limpiar")
             }
-        }
-
-        OutlinedButton(
-            onClick = {
-                selectorPlantillaDocx.launch(
-                    arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-                )
-            },
-            enabled = !procesando,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                if (plantillaUri == null) "1. Seleccionar plantilla .docx"
-                else "Plantilla .docx lista (cambiar)"
-            )
-        }
-
-        Button(
-            onClick = { guardarDocx.launch("informe_generado.docx") },
-            enabled = !procesando && plantillaUri != null && textoExtraido.isNotBlank(),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("2. Generar Word (.docx)")
         }
 
         if (procesando) {
@@ -338,18 +286,16 @@ fun PantallaAnalizar(
                     containerColor = MaterialTheme.colorScheme.secondaryContainer
                 )
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        text = "Ejemplos de estilo sugeridos (RAG)",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = "Ejemplos de estilo encontrados (RAG)",
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
                     ejemplosSugeridos.forEach { ej ->
                         Text(
                             text = "• ${ej.titulo} [${ej.categoria}]",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
+                            style = MaterialTheme.typography.bodySmall
                         )
                     }
                 }
@@ -363,24 +309,24 @@ fun PantallaAnalizar(
                     containerColor = MaterialTheme.colorScheme.primaryContainer
                 )
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.padding(14.dp)) {
                     Text(
                         text = "Cifras detectadas (${cifrasDetectadas.size})",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    cifrasDetectadas.forEachIndexed { i, cifra ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SelectionContainer {
                         Text(
-                            text = "{{CIFRA_${i + 1}}} → $cifra",
-                            style = MaterialTheme.typography.bodyLarge
+                            text = cifrasDetectadas.joinToString("  •  "),
+                            style = MaterialTheme.typography.bodyMedium
                         )
                     }
                 }
             }
         }
 
-        if (textoExtraido.isNotBlank()) {
+        if (borradorInforme.isNotBlank()) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -388,27 +334,27 @@ fun PantallaAnalizar(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Texto listo ({{BLOQUE_RESUMEN}})",
+                            text = "Borrador del informe (editable)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(
                             onClick = {
-                                clipboardManager.setText(AnnotatedString(textoExtraido))
-                                estado = "Resumen copiado al portapapeles."
+                                clipboardManager.setText(AnnotatedString(borradorInforme))
+                                estado = "Borrador copiado al portapapeles."
                             }
                         ) {
                             Text("Copiar")
                         }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    SelectionContainer {
-                        Text(
-                            text = textoExtraido,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
+                    OutlinedTextField(
+                        value = borradorInforme,
+                        onValueChange = { onBorradorChange(it) },
+                        minLines = 6,
+                        maxLines = 18,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -422,10 +368,10 @@ fun PantallaEjemplos(
     textoActual: String,
     onActualizarLista: () -> Unit
 ) {
-    var titulo by remember { mutableStateOf("") }
-    var categoria by remember { mutableStateOf("Informe de obra") }
-    var contenido by remember { mutableStateOf("") }
-    var mensaje by remember { mutableStateOf("") }
+    var titulo by rememberSaveable { mutableStateOf("") }
+    var categoria by rememberSaveable { mutableStateOf("Informe de obra") }
+    var contenido by rememberSaveable { mutableStateOf("") }
+    var mensaje by rememberSaveable { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -450,7 +396,7 @@ fun PantallaEjemplos(
         OutlinedTextField(
             value = categoria,
             onValueChange = { categoria = it },
-            label = { Text("Categoría (ej. Obra, Oficio, Resumen)") },
+            label = { Text("Categoría") },
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -471,16 +417,20 @@ fun PantallaEjemplos(
                 enabled = textoActual.isNotBlank(),
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Usar texto extraído")
+                Text("Usar borrador")
             }
             Button(
                 onClick = {
                     if (titulo.isNotBlank() && contenido.isNotBlank()) {
-                        db.guardarEjemplo(titulo, categoria.ifBlank { "General" }, contenido)
-                        titulo = ""
-                        contenido = ""
-                        mensaje = "Ejemplo guardado en SQLite."
-                        onActualizarLista()
+                        val id = db.guardarEjemplo(titulo, categoria.ifBlank { "General" }, contenido)
+                        if (id != -1L) {
+                            titulo = ""
+                            contenido = ""
+                            mensaje = "Ejemplo guardado correctamente (#$id)."
+                            onActualizarLista()
+                        } else {
+                            mensaje = "Error al guardar en SQLite."
+                        }
                     } else {
                         mensaje = "Escribe título y contenido antes de guardar."
                     }
@@ -538,6 +488,24 @@ fun PantallaEjemplos(
             }
         }
     }
+}
+
+fun unificarSinDuplicados(vararg fuentes: String): String {
+    val vistas = LinkedHashSet<String>()
+    val resultado = mutableListOf<String>()
+
+    for (fuente in fuentes) {
+        if (fuente.isBlank()) continue
+        fuente.lineSequence().forEach { lineaRaw ->
+            val linea = lineaRaw.trim()
+            if (linea.isEmpty()) return@forEach
+            val clave = linea.lowercase().replace(Regex("\\s+"), " ")
+            if (vistas.add(clave)) {
+                resultado.add(linea)
+            }
+        }
+    }
+    return resultado.joinToString("\n")
 }
 
 fun extraerCifras(texto: String): List<String> {
