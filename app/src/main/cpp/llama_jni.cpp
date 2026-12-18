@@ -11,7 +11,9 @@ Java_com_informeguard_app_LlamaEngine_cargarModelo(
         JNIEnv *env,
         jobject /* this */,
         jstring path_jstr,
-        jint n_ctx) {
+        jint n_ctx,
+        jint n_threads,
+        jint n_gpu_layers) {
     const char *path = env->GetStringUTFChars(path_jstr, nullptr);
 
     if (g_ctx) { llama_free(g_ctx); g_ctx = nullptr; }
@@ -20,6 +22,7 @@ Java_com_informeguard_app_LlamaEngine_cargarModelo(
     llama_backend_init();
 
     auto mparams = llama_model_default_params();
+    mparams.n_gpu_layers = n_gpu_layers;
     g_model = llama_model_load_from_file(path, mparams);
     env->ReleaseStringUTFChars(path_jstr, path);
 
@@ -27,8 +30,8 @@ Java_com_informeguard_app_LlamaEngine_cargarModelo(
 
     auto cparams = llama_context_default_params();
     cparams.n_ctx = n_ctx;
-    cparams.n_threads = 4;
-    cparams.n_threads_batch = 4;
+    cparams.n_threads = n_threads;
+    cparams.n_threads_batch = n_threads;
 
     g_ctx = llama_init_from_model(g_model, cparams);
     return g_ctx != nullptr ? JNI_TRUE : JNI_FALSE;
@@ -39,7 +42,8 @@ Java_com_informeguard_app_LlamaEngine_generar(
         JNIEnv *env,
         jobject /* this */,
         jstring prompt_jstr,
-        jint max_tokens) {
+        jint max_tokens,
+        jfloat temperatura) {
     if (!g_model || !g_ctx) {
         return env->NewStringUTF("ERROR: Modelo no cargado.");
     }
@@ -65,7 +69,7 @@ Java_com_informeguard_app_LlamaEngine_generar(
     }
 
     auto *smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(smpl, llama_sampler_init_temp(0.35f));
+    llama_sampler_chain_add(smpl, llama_sampler_init_temp(temperatura));
     llama_sampler_chain_add(smpl, llama_sampler_init_dist(42));
 
     std::string salida;

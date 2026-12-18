@@ -61,6 +61,11 @@ fun AppInformeGuard() {
     var textoPdf by rememberSaveable { mutableStateOf("") }
     var borradorInforme by rememberSaveable { mutableStateOf("") }
     var ejemplosGuardados by remember { mutableStateOf(db.listarEjemplos()) }
+    var nCtxIa by rememberSaveable { mutableIntStateOf(2048) }
+    var maxTokensIa by rememberSaveable { mutableIntStateOf(512) }
+    var temperaturaIa by rememberSaveable { mutableFloatStateOf(0.35f) }
+    var hilosCpuIa by rememberSaveable { mutableIntStateOf(4) }
+    var usarGpuIa by rememberSaveable { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TabRow(selectedTabIndex = pestanaActual) {
@@ -77,10 +82,15 @@ fun AppInformeGuard() {
                 },
                 text = { Text("Ejemplos (${ejemplosGuardados.size})") }
             )
+            Tab(
+                selected = pestanaActual == 2,
+                onClick = { pestanaActual = 2 },
+                text = { Text("IA") }
+            )
         }
 
-        if (pestanaActual == 0) {
-            PantallaAnalizar(
+        when (pestanaActual) {
+            0 -> PantallaAnalizar(
                 db = db,
                 textoManual = textoManual,
                 onTextoManualChange = { textoManual = it },
@@ -89,14 +99,30 @@ fun AppInformeGuard() {
                 textoPdf = textoPdf,
                 onTextoPdfChange = { textoPdf = it },
                 borradorInforme = borradorInforme,
-                onBorradorChange = { borradorInforme = it }
+                onBorradorChange = { borradorInforme = it },
+                nCtxIa = nCtxIa,
+                maxTokensIa = maxTokensIa,
+                temperaturaIa = temperaturaIa,
+                hilosCpuIa = hilosCpuIa,
+                usarGpuIa = usarGpuIa
             )
-        } else {
-            PantallaEjemplos(
+            1 -> PantallaEjemplos(
                 db = db,
                 ejemplos = ejemplosGuardados,
                 textoActual = borradorInforme,
                 onActualizarLista = { ejemplosGuardados = db.listarEjemplos() }
+            )
+            else -> PantallaConfigIa(
+                nCtx = nCtxIa,
+                onNCtxChange = { nCtxIa = it },
+                maxTokens = maxTokensIa,
+                onMaxTokensChange = { maxTokensIa = it },
+                temperatura = temperaturaIa,
+                onTemperaturaChange = { temperaturaIa = it },
+                hilosCpu = hilosCpuIa,
+                onHilosCpuChange = { hilosCpuIa = it },
+                usarGpu = usarGpuIa,
+                onUsarGpuChange = { usarGpuIa = it }
             )
         }
     }
@@ -112,7 +138,12 @@ fun PantallaAnalizar(
     textoPdf: String,
     onTextoPdfChange: (String) -> Unit,
     borradorInforme: String,
-    onBorradorChange: (String) -> Unit
+    onBorradorChange: (String) -> Unit,
+    nCtxIa: Int,
+    maxTokensIa: Int,
+    temperaturaIa: Float,
+    hilosCpuIa: Int,
+    usarGpuIa: Boolean
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -149,7 +180,7 @@ fun PantallaAnalizar(
                         f.absolutePath
                     }
                     val ok = withContext(Dispatchers.IO) {
-                        LlamaEngine.cargarModelo(destino, 4096)
+                        LlamaEngine.cargarModelo(destino, nCtxIa, hilosCpuIa, if (usarGpuIa) 99 else 0)
                     }
                     if (ok) {
                         modeloPath = destino
@@ -403,7 +434,7 @@ fun PantallaAnalizar(
                                 appendLine("### INFORME FINAL:")
                             }
                             val resultado = withContext(Dispatchers.IO) {
-                                LlamaEngine.generar(prompt, 1024)
+                                LlamaEngine.generar(prompt, maxTokensIa, temperaturaIa)
                             }
                             if (resultado.startsWith("ERROR:")) {
                                 estado = resultado
@@ -656,6 +687,94 @@ fun PantallaEjemplos(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun PantallaConfigIa(
+    nCtx: Int,
+    onNCtxChange: (Int) -> Unit,
+    maxTokens: Int,
+    onMaxTokensChange: (Int) -> Unit,
+    temperatura: Float,
+    onTemperaturaChange: (Float) -> Unit,
+    hilosCpu: Int,
+    onHilosCpuChange: (Int) -> Unit,
+    usarGpu: Boolean,
+    onUsarGpuChange: (Boolean) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            text = "Configuración de IA Local",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
+        )
+
+        Text(
+            text = "Ajusta estos valores ANTES de cargar el modelo .gguf (contexto, hilos y GPU se aplican al cargar).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Text("Contexto (n_ctx): $nCtx tokens", fontWeight = FontWeight.Medium)
+        Slider(
+            value = nCtx.toFloat(),
+            onValueChange = { onNCtxChange((it.toInt() / 512) * 512) },
+            valueRange = 1024f..8192f,
+            steps = 13
+        )
+
+        Text("Máximo de tokens de salida: $maxTokens", fontWeight = FontWeight.Medium)
+        Slider(
+            value = maxTokens.toFloat(),
+            onValueChange = { onMaxTokensChange((it.toInt() / 128) * 128) },
+            valueRange = 128f..2048f,
+            steps = 14
+        )
+
+        Text("Temperatura: ${String.format("%.2f", temperatura)}", fontWeight = FontWeight.Medium)
+        Slider(
+            value = temperatura,
+            onValueChange = { onTemperaturaChange(it) },
+            valueRange = 0.0f..1.0f
+        )
+        Text(
+            text = "0.10–0.35 recomendado para conservar cifras exactas; valores altos dan más libertad de redacción.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Text("Hilos de CPU (n_threads): $hilosCpu", fontWeight = FontWeight.Medium)
+        Slider(
+            value = hilosCpu.toFloat(),
+            onValueChange = { onHilosCpuChange(it.toInt()) },
+            valueRange = 1f..8f,
+            steps = 6
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Intentar usar GPU (Vulkan)", fontWeight = FontWeight.Medium)
+                Text(
+                    text = "Actualmente compilado en modo CPU (-O3). Activar solo si en el futuro agregamos backend Vulkan.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = usarGpu,
+                onCheckedChange = onUsarGpuChange
+            )
         }
     }
 }
