@@ -509,11 +509,12 @@ fun unificarSinDuplicados(vararg fuentes: String): String {
 }
 
 fun extraerCifras(texto: String): List<String> {
+    val limpio = texto.replace("\u200B", "")
     val patron = Regex(
-        pattern = """(?:\$\s?\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?(?:\s?(?:mil|millón|millones|mdp|mxn|usd))?|\b\d+(?:\.\d{1,2})?\s?%|\b\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?\s?(?:km|kms|m|ha|mil|millón|millones|mdp|pesos|dólares|habitantes|beneficiarios|obras|municipios)\b|\b\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\b)""",
+        pattern = """(?:\$\s?\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?(?:\s?(?:millones|millón|mil|mdp|mxn|usd)\b)?|\b\d+(?:\.\d{1,2})?\s?%|\b\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?\s?(?:millones|millón|mil|mdp|km|kms|m|ha|pesos|dólares|habitantes|beneficiarios|contribuyentes|jubilados|obras|municipios)\b|\b\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\b)""",
         option = RegexOption.IGNORE_CASE
     )
-    return patron.findAll(texto)
+    return patron.findAll(limpio)
         .map { it.value.trim() }
         .distinct()
         .toList()
