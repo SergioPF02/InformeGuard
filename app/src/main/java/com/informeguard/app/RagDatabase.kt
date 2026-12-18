@@ -13,12 +13,12 @@ data class EjemploInforme(
 )
 
 class RagDatabase(context: Context) :
-    SQLiteOpenHelper(context, "informes_ejemplo.db", null, 1) {
+    SQLiteOpenHelper(context, "informes_ejemplo.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
-            CREATE TABLE ejemplos (
+            CREATE TABLE IF NOT EXISTS ejemplos (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 titulo TEXT NOT NULL,
                 categoria TEXT NOT NULL,
@@ -26,21 +26,25 @@ class RagDatabase(context: Context) :
             )
             """.trimIndent()
         )
-        db.execSQL(
-            """
-            CREATE VIRTUAL TABLE ejemplos_fts USING fts5(
-                titulo,
-                categoria,
-                contenido,
-                content='ejemplos',
-                content_rowid='id'
+        try {
+            db.execSQL(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS ejemplos_fts USING fts5(
+                    titulo,
+                    categoria,
+                    contenido,
+                    content='ejemplos',
+                    content_rowid='id'
+                )
+                """.trimIndent()
             )
-            """.trimIndent()
-        )
+        } catch (_: Exception) {
+            // Si el dispositivo no soporta FTS5, se usará búsqueda LIKE como respaldo
+        }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS ejemplos_fts")
+        try { db.execSQL("DROP TABLE IF EXISTS ejemplos_fts") } catch (_: Exception) {}
         db.execSQL("DROP TABLE IF EXISTS ejemplos")
         onCreate(db)
     }
@@ -54,31 +58,39 @@ class RagDatabase(context: Context) :
         }
         val id = db.insert("ejemplos", null, values)
         if (id != -1L) {
-            db.execSQL(
-                "INSERT INTO ejemplos_fts(rowid, titulo, categoria, contenido) VALUES (?, ?, ?, ?)",
-                arrayOf(id, titulo.trim(), categoria.trim(), contenido.trim())
-            )
+            try {
+                db.execSQL(
+                    "INSERT INTO ejemplos_fts(rowid, titulo, categoria, contenido) VALUES (?, ?, ?, ?)",
+                    arrayOf(id, titulo.trim(), categoria.trim(), contenido.trim())
+                )
+            } catch (_: Exception) {
+                // Ignora si FTS5 no está disponible
+            }
         }
         return id
     }
 
     fun listarEjemplos(): List<EjemploInforme> {
         val lista = mutableListOf<EjemploInforme>()
-        val db = readableDatabase
-        db.rawQuery(
-            "SELECT id, titulo, categoria, contenido FROM ejemplos ORDER BY id DESC",
-            null
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                lista.add(
-                    EjemploInforme(
-                        id = cursor.getLong(0),
-                        titulo = cursor.getString(1),
-                        categoria = cursor.getString(2),
-                        contenido = cursor.getString(3)
+        try {
+            val db = readableDatabase
+            db.rawQuery(
+                "SELECT id, titulo, categoria, contenido FROM ejemplos ORDER BY id DESC",
+                null
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    lista.add(
+                        EjemploInforme(
+                            id = cursor.getLong(0),
+                            titulo = cursor.getString(1),
+                            categoria = cursor.getString(2),
+                            contenido = cursor.getString(3)
+                        )
                     )
-                )
+                }
             }
+        } catch (_: Exception) {
+            return emptyList()
         }
         return lista
     }
@@ -86,21 +98,20 @@ class RagDatabase(context: Context) :
     fun eliminarEjemplo(id: Long) {
         val db = writableDatabase
         db.delete("ejemplos", "id = ?", arrayOf(id.toString()))
-        db.execSQL("DELETE FROM ejemplos_fts WHERE rowid = ?", arrayOf(id))
+        try {
+            db.execSQL("DELETE FROM ejemplos_fts WHERE rowid = ?", arrayOf(id))
+        } catch (_: Exception) {}
     }
 
-    /**
-     * Busca los 'limite' ejemplos más parecidos al texto de consulta usando FTS5 + bm25.
-     */
     fun buscarSimilares(consulta: String, limite: Int = 2): List<EjemploInforme> {
         val tokens = extraerPalabrasClave(consulta)
         if (tokens.isEmpty()) return emptyList()
 
-        // Construye una consulta OR segura para FTS5 (ej. "puente" OR "carretera" OR "drenaje")
         val ftsQuery = tokens.take(12).joinToString(" OR ") { "\"$it\"" }
         val resultados = mutableListOf<EjemploInforme>()
         val db = readableDatabase
 
+        // 1. Intenta primero con FTS5
         try {
             db.rawQuery(
                 """
@@ -112,6 +123,36 @@ class RagDatabase(context: Context) :
                 LIMIT ?
                 """.trimIndent(),
                 arrayOf(ftsQuery, limite.toString())
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    resultados.add(
+                        EjemploInforme(
+                            id = cursor.getLong(0),
+                            titulo = cursor.getString(1),
+                            categoria = cursor.getString(2),
+                            contenido = cursor.getString(3)
+                        )
+                    )
+                }
+            }
+            if (resultados.isNotEmpty()) return resultados
+        } catch (_: Exception) {
+            // Fallback a LIKE si FTS5 no está disponible
+        }
+
+        // 2. Respaldo con LIKE (funciona en todos los Android)
+        try {
+            val likeClauses = tokens.take(5).joinToString(" OR ") { "contenido LIKE ? OR titulo LIKE ?" }
+            val args = mutableListOf<String>()
+            tokens.take(5).forEach {
+                args.add("%$it%")
+                args.add("%$it%")
+            }
+            args.add(limite.toString())
+
+            db.rawQuery(
+                "SELECT id, titulo, categoria, contenido FROM ejemplos WHERE $likeClauses LIMIT ?",
+                args.toTypedArray()
             ).use { cursor ->
                 while (cursor.moveToNext()) {
                     resultados.add(
