@@ -380,38 +380,27 @@ fun PantallaAnalizar(
                     scope.launch {
                         try {
                             val prompt = buildString {
-                                append("Eres un asistente de redacción institucional en Sinaloa, México.
-")
-                                append("Redacta un informe formal en español natural, claro y sin tono computarizado.
-")
-                                append("REGLA ESTRICTA: Conserva TODAS las cifras exactamente como aparecen en la lista de cifras verificadas, sin cambiar 'millones' por 'mil', sin redondear y sin inventar datos.
-
-")
+                                appendLine("Eres un asistente de redacción institucional en Sinaloa, México.")
+                                appendLine("Redacta un informe formal en español natural, claro y sin tono computarizado.")
+                                appendLine("REGLA ESTRICTA: Conserva TODAS las cifras exactamente como aparecen en la lista de cifras verificadas, sin cambiar 'millones' por 'mil', sin redondear y sin inventar datos.")
+                                appendLine()
                                 if (ejemplosSugeridos.isNotEmpty()) {
-                                    append("### EJEMPLOS DEL ESTILO REAL DE LA OFICINA:
-")
+                                    appendLine("### EJEMPLOS DEL ESTILO REAL DE LA OFICINA:")
                                     ejemplosSugeridos.forEach { ej ->
-                                        append("- [${ej.categoria}] ${ej.titulo}:
-${ej.contenido.take(800)}
-
-")
+                                        appendLine("- [${ej.categoria}] ${ej.titulo}:")
+                                        appendLine(ej.contenido.take(800))
+                                        appendLine()
                                     }
                                 }
                                 if (cifrasDetectadas.isNotEmpty()) {
-                                    append("### CIFRAS VERIFICADAS (NO ALTERAR):
-")
-                                    append(cifrasDetectadas.joinToString(", "))
-                                    append("
-
-")
+                                    appendLine("### CIFRAS VERIFICADAS (NO ALTERAR):")
+                                    appendLine(cifrasDetectadas.joinToString(", "))
+                                    appendLine()
                                 }
-                                append("### INFORMACIÓN CONSOLIDADA A REDACTAR:
-")
-                                append(borradorInforme)
-                                append("
-
-### INFORME FINAL:
-")
+                                appendLine("### INFORMACIÓN CONSOLIDADA A REDACTAR:")
+                                appendLine(borradorInforme)
+                                appendLine()
+                                appendLine("### INFORME FINAL:")
                             }
                             val resultado = withContext(Dispatchers.IO) {
                                 LlamaEngine.generar(prompt, 1024)
