@@ -1,6 +1,7 @@
 package com.informeguard.app
 
 import android.net.Uri
+import java.io.File
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -121,6 +122,8 @@ fun PantallaAnalizar(
         mutableStateOf("Agrega texto, varias imágenes y/o PDF. Todo se consolida sin repetir datos.")
     }
     var procesando by rememberSaveable { mutableStateOf(false) }
+    var modeloPath by rememberSaveable { mutableStateOf("") }
+    var modeloCargado by rememberSaveable { mutableStateOf(false) }
 
     val cifrasDetectadas = remember(borradorInforme) {
         if (borradorInforme.isBlank()) emptyList() else extraerCifras(borradorInforme)
@@ -128,6 +131,42 @@ fun PantallaAnalizar(
 
     val ejemplosSugeridos = remember(borradorInforme) {
         if (borradorInforme.isBlank()) emptyList() else db.buscarSimilares(borradorInforme, 2)
+    }
+
+    val selectorModeloGguf = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            procesando = true
+            estado = "Copiando y cargando modelo .gguf en memoria..."
+            scope.launch {
+                try {
+                    val destino = withContext(Dispatchers.IO) {
+                        val f = File(context.filesDir, "modelo_activo.gguf")
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            f.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        f.absolutePath
+                    }
+                    val ok = withContext(Dispatchers.IO) {
+                        LlamaEngine.cargarModelo(destino, 4096)
+                    }
+                    if (ok) {
+                        modeloPath = destino
+                        modeloCargado = true
+                        estado = "Modelo IA listo 100% offline."
+                    } else {
+                        modeloCargado = false
+                        estado = "No se pudo inicializar el modelo .gguf."
+                    }
+                } catch (e: Exception) {
+                    modeloCargado = false
+                    estado = "Error al cargar modelo: ${e.localizedMessage}"
+                } finally {
+                    procesando = false
+                }
+            }
+        }
     }
 
     val guardarPdfDirecto = rememberLauncherForActivityResult(
@@ -316,6 +355,84 @@ fun PantallaAnalizar(
                 enabled = !procesando
             ) {
                 Text("Limpiar")
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { selectorModeloGguf.launch(arrayOf("*/*")) },
+                enabled = !procesando,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(if (modeloCargado) "IA Lista (.gguf)" else "Cargar .gguf")
+            }
+            Button(
+                onClick = {
+                    if (borradorInforme.isBlank()) {
+                        estado = "Primero agrega o consolida texto/imágenes/PDF."
+                        return@Button
+                    }
+                    procesando = true
+                    estado = "Redactando informe con IA local (puede tardar 1-2 min)..."
+                    scope.launch {
+                        try {
+                            val prompt = buildString {
+                                append("Eres un asistente de redacción institucional en Sinaloa, México.
+")
+                                append("Redacta un informe formal en español natural, claro y sin tono computarizado.
+")
+                                append("REGLA ESTRICTA: Conserva TODAS las cifras exactamente como aparecen en la lista de cifras verificadas, sin cambiar 'millones' por 'mil', sin redondear y sin inventar datos.
+
+")
+                                if (ejemplosSugeridos.isNotEmpty()) {
+                                    append("### EJEMPLOS DEL ESTILO REAL DE LA OFICINA:
+")
+                                    ejemplosSugeridos.forEach { ej ->
+                                        append("- [${ej.categoria}] ${ej.titulo}:
+${ej.contenido.take(800)}
+
+")
+                                    }
+                                }
+                                if (cifrasDetectadas.isNotEmpty()) {
+                                    append("### CIFRAS VERIFICADAS (NO ALTERAR):
+")
+                                    append(cifrasDetectadas.joinToString(", "))
+                                    append("
+
+")
+                                }
+                                append("### INFORMACIÓN CONSOLIDADA A REDACTAR:
+")
+                                append(borradorInforme)
+                                append("
+
+### INFORME FINAL:
+")
+                            }
+                            val resultado = withContext(Dispatchers.IO) {
+                                LlamaEngine.generar(prompt, 1024)
+                            }
+                            if (resultado.startsWith("ERROR:")) {
+                                estado = resultado
+                            } else {
+                                onBorradorChange(resultado.trim())
+                                estado = "Informe redactado con IA local. Revisa las cifras antes de exportar."
+                            }
+                        } catch (e: Exception) {
+                            estado = "Error al generar con IA: ${e.localizedMessage}"
+                        } finally {
+                            procesando = false
+                        }
+                    }
+                },
+                enabled = !procesando && modeloCargado && borradorInforme.isNotBlank(),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Redactar con IA")
             }
         }
 
